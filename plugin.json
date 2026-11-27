@@ -1,0 +1,11 @@
+{
+  "name": "Charge Limit",
+  "author": "nroj95",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["battery", "charge limit", "legion go s"],
+    "description": "One switch to limit the Legion Go S battery to 80% or let it charge to 100%.",
+    "image": ""
+  }
+}
