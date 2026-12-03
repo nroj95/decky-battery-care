@@ -1,6 +1,6 @@
 {
   "name": "decky-charge-limit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Decky plugin: one switch to limit the Legion Go S battery to 80% or charge to 100%",
   "type": "module",
   "scripts": {

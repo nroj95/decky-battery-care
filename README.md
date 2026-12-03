@@ -16,6 +16,10 @@ The Go S battery has one charge-limit control, `/sys/class/power_supply/BAT0/cha
 - KDE's **System Settings → Power Management → Advanced Power Settings → "Limit the maximum battery charge"** in desktop mode is the same switch, so the two always agree.
 - The backend runs as root, because writing that file needs it.
 
+## Sleep diagnostics
+
+While the plugin is loaded, it also turns on the kernel's sleep debug messages (`/sys/power/pm_debug_messages`). The system log then shows which hardware pin woke the device from sleep. This helps trace a device that wakes itself a few seconds after going to sleep. The setting goes back off when the plugin unloads, and after a reboot.
+
 ## Install (on the Go S)
 
 ```sh
