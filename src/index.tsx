@@ -18,7 +18,7 @@
  * (SteamClient.System.RegisterForBatteryStateChanges, Steam-internal; if missing, the panel only
  * refreshes when it opens), on the backend's "state" event, and every 5 s for the temperature.
  */
-import { PanelSection, PanelSectionRow, SliderField, ToggleField, staticClasses } from "@decky/ui";
+import { PanelSection, PanelSectionRow, ToggleField, staticClasses } from "@decky/ui";
 import { addEventListener, callable, definePlugin, removeEventListener, toaster } from "@decky/api";
 import { useEffect, useState } from "react";
 import { FaBatteryThreeQuarters } from "react-icons/fa";
@@ -40,7 +40,7 @@ type State = {
 
 const getState = callable<[], State>("get_state");
 const setLimited = callable<[on: boolean], State>("set_limited");
-const setHotBag = callable<[enabled: boolean, threshold_c: number], State>("set_hot_bag");
+const setHotBag = callable<[enabled: boolean], State>("set_hot_bag");
 
 /** "Battery: 80% · Charging" */
 function batteryLine(state: State): string {
@@ -51,7 +51,7 @@ function batteryLine(state: State): string {
 /** "CPU 41 °C · Watching since 21:10" (+ last shutdown) */
 function hotBagLine(state: State): string {
   const hb = state.hot_bag;
-  const temp = state.temp_c === null ? "CPU ? °C" : `CPU ${state.temp_c} °C`;
+  const temp = `CPU ${state.temp_c ?? "?"} °C (limit ${hb.threshold_c} °C)`;
   const watching = !hb.enabled
     ? "Off"
     : hb.countdown_left !== null
@@ -110,25 +110,9 @@ function Content() {
             label="Shut down if hot while asleep"
             description={<span style={{ whiteSpace: "pre-line" }}>{hotBagLine(state)}</span>}
             checked={hb.enabled}
-            onChange={(on) => setHotBag(on, hb.threshold_c).then(setState)}
+            onChange={(on) => setHotBag(on).then(setState)}
           />
         </PanelSectionRow>
-        {hb.enabled && (
-          <PanelSectionRow>
-            <SliderField
-              label="Shut down at"
-              description="CPU temperature, held for a minute while it should be asleep. Awake and idle it sits near 40 °C."
-              value={hb.threshold_c}
-              min={50}
-              max={90}
-              step={5}
-              showValue
-              valueSuffix=" °C"
-              resetValue={65}
-              onChange={(value) => setHotBag(true, value).then(setState)}
-            />
-          </PanelSectionRow>
-        )}
       </PanelSection>
     </>
   );

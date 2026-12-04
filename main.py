@@ -41,7 +41,7 @@ What it does
     one is ignored, so one physical press seen on two devices can't count as two.
     Devices are rescanned every 10 s while armed, so a Bluetooth controller is picked up too.
   - While armed, the CPU temperature (k10temp Tctl) is checked every 5 s. Above the limit
-    (default 65 °C; an idle awake Go S sits near 40 °C) for 60 s in a row, it warns (toast with a
+    (65 °C, fixed; an idle awake Go S sits near 40 °C, a game 70–90 °C) for 60 s in a row, it warns (toast with a
     30 s countdown) and then runs `systemctl poweroff`. Deliberate use during the countdown cancels
     it, and so does cooling 3 °C below the limit or going back to sleep.
   - The firmware's own last resort is a forced shutdown at 110 °C (acpitz "critical" trip).
@@ -62,7 +62,7 @@ hence the "root" flag in plugin.json.
 Callable from the frontend:
   get_state()              -> {"limited", "capacity", "status", "temp_c", "hot_bag": {...}}
   set_limited(on)          -> same as get_state(), read back after writing
-  set_hot_bag(enabled, threshold_c) -> same as get_state()
+  set_hot_bag(enabled) -> same as get_state()
 Events to the frontend:
   "hot_bag_warning"   {"seconds": int, "temp_c": float, "threshold_c": int}
   "hot_bag_cancelled" {"reason": "used" | "cooled" | "slept"}
@@ -89,8 +89,8 @@ PM_DEBUG = "/sys/power/pm_debug_messages"
 INPUT_DEVICES = "/proc/bus/input/devices"
 HWMON = "/sys/class/hwmon"
 
-DEFAULTS = {"hot_bag": True, "threshold_c": 65, "last_shutdown": None}
-THRESHOLD_MIN, THRESHOLD_MAX = 50, 90
+DEFAULTS = {"hot_bag": True, "last_shutdown": None}
+LIMIT_C = 65  # fixed on purpose: below ~60 risks needless shutdowns, above ~75 reacts too late
 
 POLL_S = 5           # temperature check interval while armed
 HOT_FOR_S = 60       # must stay above the limit this long before warning
@@ -285,7 +285,7 @@ class Plugin:
             "temp_c": None if temp is None else round(temp),
             "hot_bag": {
                 "enabled": self.settings["hot_bag"],
-                "threshold_c": self.settings["threshold_c"],
+                "threshold_c": LIMIT_C,
                 "armed_since": self.armed_since,
                 "countdown_left": None if self.countdown_end is None
                 else max(0, round(self.countdown_end - time.monotonic())),
@@ -303,11 +303,10 @@ class Plugin:
             decky.logger.error(f"Can't set charge mode {mode}: {error}")
         return await self.get_state()
 
-    async def set_hot_bag(self, enabled: bool, threshold_c: int) -> dict:
+    async def set_hot_bag(self, enabled: bool) -> dict:
         self.settings["hot_bag"] = bool(enabled)
-        self.settings["threshold_c"] = max(THRESHOLD_MIN, min(THRESHOLD_MAX, int(threshold_c)))
         self._save()
-        decky.logger.info(f"Hot-bag protection {'on' if enabled else 'off'}, limit {self.settings['threshold_c']} °C")
+        decky.logger.info(f"Hot-bag protection {'on' if enabled else 'off'} (limit {LIMIT_C} °C)")
         if not enabled:
             await self._cancel_countdown(None)
         return await self.get_state()
@@ -340,7 +339,8 @@ class Plugin:
     def _load(self) -> dict:
         try:
             with open(self._settings_path()) as f:
-                return {**DEFAULTS, **json.load(f)}
+                saved = json.load(f)
+            return {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
         except (OSError, ValueError):
             return dict(DEFAULTS)
 
@@ -418,7 +418,7 @@ class Plugin:
             self.hot_since = None
             return
         temp = cpu_temp_c()
-        limit = self.settings["threshold_c"]
+        limit = LIMIT_C
         now = time.monotonic()
         cool_below = limit - HYSTERESIS_C if self.hot_since is not None else limit
         if temp is None or temp < cool_below:

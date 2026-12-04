@@ -20,7 +20,7 @@ While the Go S is really asleep it draws about 1 W and can't get hot. The risk i
 
 - **Watching starts** when the device goes to sleep.
 - **Watching stops** when someone uses it: one touch on the screen, or two button presses within 10 seconds. The power button, the volume keys and a single stray press don't count.
-- **While watching**, if the CPU stays above the limit (default **65 °C**, adjustable 50–90 °C) for a minute, a toast warns "shutting down in 30 s". Touching the screen cancels it. So do cooling down or going back to sleep. Otherwise the device powers off.
+- **While watching**, if the CPU stays above the limit (**65 °C**, fixed) for a minute, a toast warns "shutting down in 30 s". Touching the screen cancels it. So do cooling down or going back to sleep. Otherwise the device powers off.
 - The panel shows the CPU temperature, whether it's watching, and the last protective shutdown.
 
 One gap: if you wake it with the power button and leave it untouched doing heavy work (a build over Remote Control, for example), it still counts as "should be asleep". Touch the screen once after waking it.

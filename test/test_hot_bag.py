@@ -161,15 +161,15 @@ async def flow():
     # 6. switched off
     p = await new_plugin(); emits = []; poweroffs.clear()
     await p._on_sleep("test")
-    await p.set_hot_bag(False, 65)
+    await p.set_hot_bag(False)
     await run_for(p, 300)
     check("protection off: no warning, no poweroff", not events("hot_bag_warning") and not poweroffs)
-    s = await p.set_hot_bag(True, 120)
-    check("limit clamped to 90 °C", s["hot_bag"]["threshold_c"] == 90)
-    s = await p.set_hot_bag(True, 70)
+    s = await p.set_hot_bag(True)
+    check("limit is fixed at 65 °C", s["hot_bag"]["threshold_c"] == 65)
+    await p.set_hot_bag(False)
     p2 = await new_plugin()
-    check("settings survive a reload", p2.settings["threshold_c"] == 70 and p2.settings["hot_bag"])
-    await p.set_hot_bag(True, 65)
+    check("settings survive a reload", p2.settings["hot_bag"] is False)
+    await p.set_hot_bag(True)
 
     # 7. get_state shape
     s = await p.get_state()
