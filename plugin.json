@@ -1,11 +1,18 @@
 {
-  "name": "Charge Limit",
+  "name": "Battery Care",
   "author": "nroj95",
-  "flags": ["root"],
+  "flags": [
+    "root"
+  ],
   "api_version": 1,
   "publish": {
-    "tags": ["battery", "charge limit", "legion go s"],
-    "description": "One switch to limit the Legion Go S battery to 80% or let it charge to 100%.",
+    "tags": [
+      "battery",
+      "charge limit",
+      "temperature",
+      "legion go s"
+    ],
+    "description": "Battery care for the Legion Go S: limit charging to 80%, and shut down if it gets hot while it should be asleep (e.g. woke up in a bag).",
     "image": ""
   }
 }

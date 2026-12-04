@@ -1,31 +1,66 @@
 /**
- * src/index.tsx — frontend of the Decky plugin "Charge Limit" (Legion Go S / SteamOS).
+ * src/index.tsx — frontend of the Decky plugin "Battery Care" (Legion Go S / SteamOS).
+ * (Called "Charge Limit" up to 0.1.1.)
  *
- * Panel: one switch, "Limit charge to 80%", and a line under it with the battery level and
- * whether it is charging. The backend (main.py) reads and writes the battery's charge mode
- * (/sys/class/power_supply/BAT0/charge_types: Long_Life = 80%, Standard = 100%).
+ * Panel, two groups:
+ *   Charging            — "Limit charge to 80%" switch, battery level and charging state under it.
+ *   Hot-bag protection  — on/off switch, the temperature slider, and a status line: CPU temperature,
+ *                         whether it's watching (armed since the device last went to sleep) and the
+ *                         last protective shutdown.
+ * The backend (main.py) does the work; see its docstring for how "asleep but awake" is detected.
  *
- * The mode lives in the battery firmware, so the panel just shows what the hardware says. It
- * reads it when the panel opens, so a change made in desktop mode (KDE's "Limit the maximum
- * battery charge") shows up too. While the panel is open it refreshes on Steam's own battery
- * event, SteamClient.System.RegisterForBatteryStateChanges, so there is no polling. That event is
- * Steam-internal (not a Decky API); if it's missing, the panel still works but only refreshes
- * when it opens.
+ * Toasts (registered for the plugin's lifetime, not only while the panel is open):
+ *   hot_bag_warning    "Too hot in sleep — shutting down in 30 s" (with Steam's normal toast sound)
+ *   hot_bag_cancelled  why the shutdown was called off
+ *
+ * The charge mode lives in the battery firmware, so the panel just shows what the hardware says.
+ * It reads it when the panel opens, refreshes on Steam's own battery event
+ * (SteamClient.System.RegisterForBatteryStateChanges, Steam-internal; if missing, the panel only
+ * refreshes when it opens), on the backend's "state" event, and every 5 s for the temperature.
  */
-import { PanelSection, PanelSectionRow, ToggleField, staticClasses } from "@decky/ui";
-import { callable, definePlugin } from "@decky/api";
+import { PanelSection, PanelSectionRow, SliderField, ToggleField, staticClasses } from "@decky/ui";
+import { addEventListener, callable, definePlugin, removeEventListener, toaster } from "@decky/api";
 import { useEffect, useState } from "react";
 import { FaBatteryThreeQuarters } from "react-icons/fa";
 
-type State = { limited: boolean | null; capacity: number | null; status: string | null };
+type HotBag = {
+  enabled: boolean;
+  threshold_c: number;
+  armed_since: string | null;
+  countdown_left: number | null;
+  last_shutdown: { at: string; temp_c: number } | null;
+};
+type State = {
+  limited: boolean | null;
+  capacity: number | null;
+  status: string | null;
+  temp_c: number | null;
+  hot_bag: HotBag;
+};
 
 const getState = callable<[], State>("get_state");
 const setLimited = callable<[on: boolean], State>("set_limited");
+const setHotBag = callable<[enabled: boolean, threshold_c: number], State>("set_hot_bag");
 
 /** "Battery: 80% · Charging" */
 function batteryLine(state: State): string {
   const level = state.capacity === null ? "?" : `${state.capacity}%`;
   return state.status ? `Battery: ${level} · ${state.status}` : `Battery: ${level}`;
+}
+
+/** "CPU 41 °C · Watching since 21:10" (+ last shutdown) */
+function hotBagLine(state: State): string {
+  const hb = state.hot_bag;
+  const temp = state.temp_c === null ? "CPU ? °C" : `CPU ${state.temp_c} °C`;
+  const watching = !hb.enabled
+    ? "Off"
+    : hb.countdown_left !== null
+      ? `Too hot: shutting down in ${hb.countdown_left} s`
+      : hb.armed_since
+        ? `Watching since it slept at ${hb.armed_since}`
+        : "In use, not watching";
+  const last = hb.last_shutdown ? `\nLast hot shutdown: ${hb.last_shutdown.at}, ${hb.last_shutdown.temp_c} °C` : "";
+  return `${temp} · ${watching}${last}`;
 }
 
 function Content() {
@@ -34,34 +69,100 @@ function Content() {
   useEffect(() => {
     const refresh = () => getState().then(setState);
     refresh();
+    const timer = setInterval(refresh, 5000);
     const registration = (window as any).SteamClient?.System?.RegisterForBatteryStateChanges?.(refresh);
-    return () => registration?.unregister?.();
+    const listener = addEventListener<[State]>("state", setState);
+    return () => {
+      clearInterval(timer);
+      registration?.unregister?.();
+      removeEventListener("state", listener);
+    };
   }, []);
 
-  const description = !state
-    ? "Reading the battery…"
-    : state.limited === null
-      ? `Can't read the charge mode right now. ${batteryLine(state)}`
-      : batteryLine(state);
+  if (!state) {
+    return (
+      <PanelSection>
+        <PanelSectionRow>Reading the battery…</PanelSectionRow>
+      </PanelSection>
+    );
+  }
+
+  const hb = state.hot_bag;
+  const chargeDescription =
+    state.limited === null ? `Can't read the charge mode right now. ${batteryLine(state)}` : batteryLine(state);
 
   return (
-    <PanelSection>
-      <PanelSectionRow>
-        <ToggleField
-          label="Limit charge to 80%"
-          description={description}
-          checked={state?.limited ?? false}
-          disabled={state?.limited == null}
-          onChange={(on) => setLimited(on).then(setState)}
-        />
-      </PanelSectionRow>
-    </PanelSection>
+    <>
+      <PanelSection title="Charging">
+        <PanelSectionRow>
+          <ToggleField
+            label="Limit charge to 80%"
+            description={chargeDescription}
+            checked={state.limited ?? false}
+            disabled={state.limited === null}
+            onChange={(on) => setLimited(on).then(setState)}
+          />
+        </PanelSectionRow>
+      </PanelSection>
+      <PanelSection title="Hot-bag protection">
+        <PanelSectionRow>
+          <ToggleField
+            label="Shut down if hot while asleep"
+            description={<span style={{ whiteSpace: "pre-line" }}>{hotBagLine(state)}</span>}
+            checked={hb.enabled}
+            onChange={(on) => setHotBag(on, hb.threshold_c).then(setState)}
+          />
+        </PanelSectionRow>
+        {hb.enabled && (
+          <PanelSectionRow>
+            <SliderField
+              label="Shut down at"
+              description="CPU temperature, held for a minute while it should be asleep. Awake and idle it sits near 40 °C."
+              value={hb.threshold_c}
+              min={50}
+              max={90}
+              step={5}
+              showValue
+              valueSuffix=" °C"
+              resetValue={65}
+              onChange={(value) => setHotBag(true, value).then(setState)}
+            />
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+    </>
   );
 }
 
-export default definePlugin(() => ({
-  name: "Charge Limit",
-  titleView: <div className={staticClasses.Title}>Charge Limit</div>,
-  content: <Content />,
-  icon: <FaBatteryThreeQuarters />,
-}));
+const CANCEL_REASONS: Record<string, string> = {
+  used: "You're using it, so it stays on.",
+  cooled: "It cooled down.",
+  slept: "It went back to sleep.",
+};
+
+export default definePlugin(() => {
+  const onWarning = addEventListener<[{ seconds: number; temp_c: number; threshold_c: number }]>(
+    "hot_bag_warning",
+    ({ seconds, temp_c }) =>
+      toaster.toast({
+        title: `Too hot while asleep: shutting down in ${seconds} s`,
+        body: `CPU ${temp_c} °C. Touch the screen to keep it on.`,
+        duration: seconds * 1000,
+        critical: true,
+      }),
+  );
+  const onCancelled = addEventListener<[{ reason: string }]>("hot_bag_cancelled", ({ reason }) =>
+    toaster.toast({ title: "Shutdown cancelled", body: CANCEL_REASONS[reason] ?? reason }),
+  );
+
+  return {
+    name: "Battery Care",
+    titleView: <div className={staticClasses.Title}>Battery Care</div>,
+    content: <Content />,
+    icon: <FaBatteryThreeQuarters />,
+    onDismount() {
+      removeEventListener("hot_bag_warning", onWarning);
+      removeEventListener("hot_bag_cancelled", onCancelled);
+    },
+  };
+});
