@@ -58,7 +58,7 @@ function hotBagLine(state: State): string {
       ? `Too hot: shutting down in ${hb.countdown_left} s`
       : hb.armed_since
         ? `Watching since it slept at ${hb.armed_since}`
-        : "In use, not watching";
+        : "Off while you're using it — watches when it sleeps";
   const last = hb.last_shutdown ? `\nLast hot shutdown: ${hb.last_shutdown.at}, ${hb.last_shutdown.temp_c} °C` : "";
   return `${temp} · ${watching}${last}`;
 }
