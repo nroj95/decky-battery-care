@@ -18,7 +18,7 @@ os.chmod(f"{TMP}/gdbus", 0o755)
 os.environ["PATH"] = f"{TMP}:{os.environ['PATH']}"
 
 emits = []
-decky = types.SimpleNamespace(DECKY_SETTINGS_DIR=f"{TMP}/settings", logger=types.SimpleNamespace(
+decky = types.SimpleNamespace(DECKY_PLUGIN_SETTINGS_DIR=f"{TMP}/settings", logger=types.SimpleNamespace(
     info=lambda m: print("  log:", m), warning=lambda m: print("  WARN:", m), error=lambda m: print("  ERR:", m)))
 async def emit(event, *args): emits.append((event, *args))
 decky.emit = emit

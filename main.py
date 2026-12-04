@@ -335,7 +335,7 @@ class Plugin:
     # ---- settings
 
     def _settings_path(self) -> str:
-        return os.path.join(decky.DECKY_SETTINGS_DIR, "settings.json")
+        return os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")
 
     def _load(self) -> dict:
         try:
@@ -345,7 +345,7 @@ class Plugin:
             return dict(DEFAULTS)
 
     def _save(self):
-        os.makedirs(decky.DECKY_SETTINGS_DIR, exist_ok=True)
+        os.makedirs(decky.DECKY_PLUGIN_SETTINGS_DIR, exist_ok=True)
         with open(self._settings_path(), "w") as f:
             json.dump(self.settings, f, indent=2)
 
