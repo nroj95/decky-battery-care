@@ -20,6 +20,7 @@
  */
 import { PanelSection, PanelSectionRow, ToggleField, staticClasses } from "@decky/ui";
 import { addEventListener, callable, definePlugin, removeEventListener, toaster } from "@decky/api";
+import type { ToastNotification } from "@decky/api";
 import { useEffect, useState } from "react";
 import { FaBatteryThreeQuarters } from "react-icons/fa";
 
@@ -124,20 +125,36 @@ const CANCEL_REASONS: Record<string, string> = {
   slept: "It went back to sleep.",
 };
 
+/** The warning toast's title, counting down live (toast titles are React nodes, so they can update). */
+function ShutdownCountdown({ end }: { end: number }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(timer);
+  }, []);
+  const left = Math.max(0, Math.ceil((end - now) / 1000));
+  return <>Too hot while asleep: shutting down in {left} s</>;
+}
+
 export default definePlugin(() => {
+  let warning: ToastNotification | null = null;
   const onWarning = addEventListener<[{ seconds: number; temp_c: number; threshold_c: number }]>(
     "hot_bag_warning",
-    ({ seconds, temp_c }) =>
-      toaster.toast({
-        title: `Too hot while asleep: shutting down in ${seconds} s`,
+    ({ seconds, temp_c }) => {
+      warning?.dismiss();
+      warning = toaster.toast({
+        title: <ShutdownCountdown end={Date.now() + seconds * 1000} />,
         body: `CPU ${temp_c} °C. Touch the screen to keep it on.`,
         duration: seconds * 1000,
         critical: true,
-      }),
+      });
+    },
   );
-  const onCancelled = addEventListener<[{ reason: string }]>("hot_bag_cancelled", ({ reason }) =>
-    toaster.toast({ title: "Shutdown cancelled", body: CANCEL_REASONS[reason] ?? reason }),
-  );
+  const onCancelled = addEventListener<[{ reason: string }]>("hot_bag_cancelled", ({ reason }) => {
+    warning?.dismiss(); // the countdown is over: don't leave it counting on screen
+    warning = null;
+    toaster.toast({ title: "Shutdown cancelled", body: CANCEL_REASONS[reason] ?? reason });
+  });
 
   return {
     name: "Battery Care",
