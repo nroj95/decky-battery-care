@@ -148,16 +148,22 @@ export default definePlugin(() => {
       warning?.dismiss();
       warning = toaster.toast({
         title: <ShutdownCountdown end={Date.now() + seconds * 1000} />,
-        body: `CPU ${temp_c} °C. Touch the screen to keep it on.`,
+        body: `Touch the screen to stop it (CPU ${temp_c} °C)`, // toast lines are one line, ~276 px
         duration: seconds * 1000,
         critical: true,
       });
     },
   );
-  const onThrottled = addEventListener<[{ temp_c: number; was: string }]>("hot_bag_throttled", ({ temp_c }) =>
+  const onThrottled = addEventListener<[{ temp_c: number; was: string }]>("hot_bag_throttled", () =>
     toaster.toast({
       title: "Getting hot while untouched",
-      body: `CPU ${temp_c} °C: switched to low-power mode. Touch the screen to switch back.`,
+      body: "Switched to low-power. Touch to undo.",
+    }),
+  );
+  const onReleased = addEventListener<[{ restored: boolean }]>("hot_bag_released", ({ restored }) =>
+    toaster.toast({
+      title: "Touch noticed",
+      body: restored ? "Power mode switched back." : "You're using it, so it stays on.",
     }),
   );
   const onCancelled = addEventListener<[{ reason: string }]>("hot_bag_cancelled", ({ reason }) => {
@@ -175,6 +181,7 @@ export default definePlugin(() => {
       removeEventListener("hot_bag_warning", onWarning);
       removeEventListener("hot_bag_cancelled", onCancelled);
       removeEventListener("hot_bag_throttled", onThrottled);
+      removeEventListener("hot_bag_released", onReleased);
     },
   };
 });

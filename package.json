@@ -1,6 +1,6 @@
 {
   "name": "decky-battery-care",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Decky plugin: 80% charge limit and hot-bag protection for the Legion Go S",
   "type": "module",
   "scripts": {

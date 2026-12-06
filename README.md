@@ -21,8 +21,8 @@ While the Go S is really asleep it draws about 1 W and can't get hot. The risks 
 
 - **Watching starts** when the device goes to sleep, or when it's awake but nobody has used it for 10 minutes (no button press, no touch, no clear stick or trigger push).
 - **Watching stops** when someone uses it: one touch on the screen, or two button presses within 10 seconds. The power button, the volume keys, stick movement and a single stray press don't count.
-- **Asleep and hot:** if the CPU stays above the limit (**65 °C**, fixed) for a minute, a toast counts down "shutting down in 30 s". Touching the screen cancels it. So do cooling down or going back to sleep. Otherwise the device powers off.
-- **Untouched and hot:** after a minute above the limit it first switches to low-power mode, quietly, so remote work keeps running. If it's still above the limit two minutes later, the same countdown and shutdown follow. Using it switches the power mode back.
+- **Asleep and hot:** if the CPU stays above the limit (**65 °C**, fixed) for a minute, a toast counts down "Too hot: shutting down in 30 s". One touch anywhere on the screen cancels it ("Shutdown cancelled"). So do cooling down or going back to sleep. Otherwise the device powers off.
+- **Untouched and hot:** after a minute above the limit it first switches to low-power mode, quietly, so remote work keeps running. If it's still above the limit two minutes later, the same countdown and shutdown follow. Using it switches the power mode back, and a "Touch noticed" toast confirms it.
 - While watching, the CPU temperature is written to the plugin's log every 10 minutes.
 - The panel shows the CPU temperature, whether it's watching (and why), and the last protective shutdown.
 

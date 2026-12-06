@@ -77,6 +77,7 @@ Events to the frontend:
   "hot_bag_throttled" {"temp_c": int, "was": str}   (untouched + hot: switched to low-power)
   "hot_bag_warning"   {"seconds": int, "temp_c": float, "threshold_c": int}
   "hot_bag_cancelled" {"reason": "used" | "cooled" | "slept"}
+  "hot_bag_released"  {"restored": bool}  (used soon after a notification, with no countdown to cancel)
   "state"             same as get_state()
 """
 import asyncio
@@ -112,6 +113,7 @@ PRESS_WINDOW_S = 10  # two button presses within this = deliberate use
 UNATTENDED_AFTER_S = 600  # awake but no local use for this long = unattended (e.g. Remote Control in a case)
 THROTTLED_HOT_FOR_S = 120  # unattended: still hot this long after switching to low-power → warn
 TEMP_LOG_S = 600     # while armed, log the CPU temperature this often (real numbers for later)
+RECENT_ALERT_S = 120 # a touch this soon after a hot-bag notification gets its own "touch noticed" reply
 SAME_PRESS_S = 0.25  # a second press sooner than this is the same press seen on two devices
 RESCAN_S = 10        # input device rescan
 
@@ -351,6 +353,7 @@ class Plugin:
         self.hot_since: float | None = None
         self.countdown_end: float | None = None
         self.last_temp_log = 0.0
+        self.last_alert: float | None = None  # when the last hot-bag notification was sent
         self.inputs = InputWatcher(self.loop, self._on_use)
         self.inputs.start()  # always: the unattended timer needs to know when it was last used
         self.tasks = [self.loop.create_task(self._poll()), self.loop.create_task(self._watch_logind())]
@@ -412,12 +415,21 @@ class Plugin:
         if self.armed_since is None:
             return
         decky.logger.info(f"Hot-bag: disarmed, device in use ({what})")
+        was_throttled = self.throttled_from is not None
+        counting_down = self.countdown_end is not None
+        recent_alert = self.last_alert is not None and time.monotonic() - self.last_alert < RECENT_ALERT_S
         self.armed_since = None
         self.armed_how = None
         self.hot_since = None
-        if self.throttled_from is not None:
+        if was_throttled:
             self._restore_profile()
-        self.loop.create_task(self._cancel_countdown("used"))
+        if counting_down:
+            self.loop.create_task(self._cancel_countdown("used"))
+        elif was_throttled or recent_alert:
+            # no countdown to cancel (e.g. it had just cooled down), but the user is answering a
+            # notification: tell them the touch counted
+            self.last_alert = None
+            self.loop.create_task(decky.emit("hot_bag_released", {"restored": was_throttled}))
         self.loop.create_task(self._emit_state())
 
     async def _watch_logind(self):
@@ -490,6 +502,7 @@ class Plugin:
             if hot_for >= (THROTTLED_HOT_FOR_S if self.armed_how == "untouched" else HOT_FOR_S):
                 self.countdown_end = now + COUNTDOWN_S
                 decky.logger.warning(f"Hot-bag: {temp:.0f} °C for {hot_for:.0f} s — shutting down in {COUNTDOWN_S} s")
+                self.last_alert = now
                 await decky.emit("hot_bag_warning", {"seconds": COUNTDOWN_S, "temp_c": round(temp), "threshold_c": limit})
                 await self._emit_state()
         elif now >= self.countdown_end:
@@ -507,6 +520,7 @@ class Plugin:
         self.throttled_from = before
         decky.logger.warning(f"Hot-bag: {temp:.0f} °C for {HOT_FOR_S} s while untouched — power profile "
                              f"{before} → {LOW_POWER}; shutdown if still hot {THROTTLED_HOT_FOR_S} s from now")
+        self.last_alert = time.monotonic()
         await decky.emit("hot_bag_throttled", {"temp_c": round(temp), "was": before})
         await self._emit_state()
 
@@ -528,6 +542,7 @@ class Plugin:
         self.hot_since = None
         decky.logger.info(f"Hot-bag: shutdown cancelled ({reason})")
         if reason:
+            self.last_alert = time.monotonic()
             await decky.emit("hot_bag_cancelled", {"reason": reason})
         await self._emit_state()
 

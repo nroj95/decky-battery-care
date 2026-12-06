@@ -264,6 +264,28 @@ async def flow():
     profile("performance")  # e.g. Steam changed it meanwhile
     p._on_use("buttons"); await asyncio.sleep(0)
     check("use: a profile someone else set is left alone", profile() == "performance" and p.throttled_from is None)
+    check("use while throttled (no countdown): 'touch noticed' reply", events("hot_bag_released")[-1][1] == {"restored": True})
+
+    # 11b. the run-2 situation: countdown cancelled by cooling, then a touch → a reply too
+    p = await new_plugin(); emits = []; poweroffs.clear(); profile("performance"); temp["c"] = 40
+    await run_for(p, 605); temp["c"] = 80
+    await run_for(p, 65); profile("performance")  # trapped heat
+    await run_for(p, 125)
+    check("warning after the throttle", len(events("hot_bag_warning")) == 1)
+    temp["c"] = 55; await run_for(p, 5)
+    check("cooled: countdown cancelled", events("hot_bag_cancelled")[-1][1]["reason"] == "cooled")
+    p._on_use("touch"); await asyncio.sleep(0); await asyncio.sleep(0)
+    check("touch right after: 'touch noticed', profile switched back", events("hot_bag_released")[-1][1] == {"restored": True})
+    # a touch during a countdown gets the cancel toast, not a second reply
+    p = await new_plugin(); emits = []; temp["c"] = 80
+    await p._on_sleep("test"); await run_for(p, 65)
+    p._on_use("touch"); await asyncio.sleep(0); await asyncio.sleep(0)
+    check("touch during countdown: cancelled (used) only", events("hot_bag_cancelled")[-1][1]["reason"] == "used" and not events("hot_bag_released"))
+    # plain use with no notification around: no reply
+    p = await new_plugin(); emits = []; temp["c"] = 40
+    await p._on_sleep("test"); await run_for(p, 30)
+    p._on_use("touch"); await asyncio.sleep(0); await asyncio.sleep(0)
+    check("ordinary wake + touch: no notification", not events("hot_bag_released") and not events("hot_bag_cancelled"))
 
     # 12. a real sleep while armed untouched takes the asleep path (60 s → warning, no throttle)
     p = await new_plugin(); emits = []; poweroffs.clear(); profile("performance"); temp["c"] = 40
