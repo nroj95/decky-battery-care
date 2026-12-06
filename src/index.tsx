@@ -20,7 +20,6 @@
  */
 import { PanelSection, PanelSectionRow, ToggleField, staticClasses } from "@decky/ui";
 import { addEventListener, callable, definePlugin, removeEventListener, toaster } from "@decky/api";
-import type { ToastNotification } from "@decky/api";
 import { useEffect, useState } from "react";
 import { FaBatteryThreeQuarters } from "react-icons/fa";
 
@@ -129,26 +128,69 @@ const CANCEL_REASONS: Record<string, string> = {
   slept: "It went back to sleep.",
 };
 
-/** The warning toast's title, counting down live (toast titles are React nodes, so they can update). */
-function ShutdownCountdown({ end }: { end: number }) {
+/**
+ * The shutdown warning is ONE toast whose text changes. Steam/Decky show toasts one at a time, and a
+ * toast can't be taken off the screen early (dismiss() and removing it from Steam's queue both leave it
+ * showing for its full duration — tested 2026-12-06), so a separate "cancelled" toast would only appear
+ * after the 30 s warning ran out. Instead the warning's own title and body (React nodes, re-rendered
+ * live) switch to the outcome: "Shutdown cancelled" / "Touch noticed".
+ */
+type Outcome = { title: string; body: string };
+const warning = {
+  end: 0,                          // Date.now() when the warning toast's time runs out
+  temp: 0,
+  outcome: null as Outcome | null, // set once cancelled
+  listeners: new Set<() => void>(),
+  showing() {
+    return Date.now() < this.end;
+  },
+  set(outcome: Outcome) {
+    this.outcome = outcome;
+    this.listeners.forEach((update) => update());
+  },
+};
+
+function useWarning(): number {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(timer);
+    const update = () => setNow(Date.now());
+    warning.listeners.add(update);
+    const timer = setInterval(update, 250);
+    return () => {
+      warning.listeners.delete(update);
+      clearInterval(timer);
+    };
   }, []);
-  const left = Math.max(0, Math.ceil((end - now) / 1000));
-  return <>Too hot: shutting down in {left} s</>;
+  return now;
+}
+
+function WarningTitle() {
+  const now = useWarning();
+  if (warning.outcome) return <>{warning.outcome.title}</>;
+  return <>Too hot: shutting down in {Math.max(0, Math.ceil((warning.end - now) / 1000))} s</>;
+}
+
+function WarningBody() {
+  useWarning();
+  return <>{warning.outcome ? warning.outcome.body : `Touch the screen to stop it (CPU ${warning.temp} °C)`}</>;
+}
+
+/** Show an outcome: in the warning toast while it's still on screen, else as a toast of its own. */
+function tell(outcome: Outcome) {
+  if (warning.showing()) warning.set(outcome);
+  else toaster.toast(outcome);
 }
 
 export default definePlugin(() => {
-  let warning: ToastNotification | null = null;
   const onWarning = addEventListener<[{ seconds: number; temp_c: number; threshold_c: number }]>(
     "hot_bag_warning",
     ({ seconds, temp_c }) => {
-      warning?.dismiss();
-      warning = toaster.toast({
-        title: <ShutdownCountdown end={Date.now() + seconds * 1000} />,
-        body: `Touch the screen to stop it (CPU ${temp_c} °C)`, // toast lines are one line, ~276 px
+      warning.end = Date.now() + seconds * 1000;
+      warning.temp = temp_c;
+      warning.outcome = null;
+      toaster.toast({
+        title: <WarningTitle />,
+        body: <WarningBody />, // toast lines are one line, ~276 px: keep every text short
         duration: seconds * 1000,
         critical: true,
       });
@@ -161,16 +203,11 @@ export default definePlugin(() => {
     }),
   );
   const onReleased = addEventListener<[{ restored: boolean }]>("hot_bag_released", ({ restored }) =>
-    toaster.toast({
-      title: "Touch noticed",
-      body: restored ? "Power mode switched back." : "You're using it, so it stays on.",
-    }),
+    tell({ title: "Touch noticed", body: restored ? "Power mode switched back." : "You're using it, so it stays on." }),
   );
-  const onCancelled = addEventListener<[{ reason: string }]>("hot_bag_cancelled", ({ reason }) => {
-    warning?.dismiss(); // the countdown is over: don't leave it counting on screen
-    warning = null;
-    toaster.toast({ title: "Shutdown cancelled", body: CANCEL_REASONS[reason] ?? reason });
-  });
+  const onCancelled = addEventListener<[{ reason: string }]>("hot_bag_cancelled", ({ reason }) =>
+    tell({ title: "Shutdown cancelled", body: CANCEL_REASONS[reason] ?? reason }),
+  );
 
   return {
     name: "Battery Care",
