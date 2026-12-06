@@ -4,8 +4,9 @@ main.py — backend of the Decky plugin "Battery Care" (Legion Go S / SteamOS).
 
 What it does
   1. Charge limit: turns the Legion Go S battery's 80% charge limit on or off.
-  2. Hot-bag protection: shuts the device down if it gets hot while it should be asleep,
-     e.g. it woke up by itself in a bag with a game still running.
+  2. Hot-bag protection: shuts the device down if it gets hot while it should be asleep (e.g. it
+     woke up by itself in a bag with a game still running) or while it's awake but nobody uses it
+     (e.g. Remote Control while it's in its case; then it switches to low-power mode first).
   3. Sleep diagnostics: makes the kernel log which pin woke the device from sleep.
 
 1. Charge limit
@@ -25,28 +26,37 @@ What it does
   While the device is really asleep (s2idle) nothing runs and it draws ~1 W, so it can't get hot,
   and no software could check anyway. The danger is a device that LOOKS asleep but is awake:
   it woke itself (a button pressed in the bag, the wake bounce seen on 2026-12-03) and a game
-  carries on at full power with nowhere for the heat to go. So:
+  carries on at full power with nowhere for the heat to go. Or one that is deliberately awake but
+  unattended: used over Remote Control (coding with Claude) while it sits in its case. So:
   - ARMED when the device goes to sleep. Seen two ways: logind's PrepareForSleep signal (read from
     `gdbus monitor`; it also catches a suspend that fails), and as a fallback a jump between
     CLOCK_BOOTTIME and CLOCK_MONOTONIC (MONOTONIC stops while suspended, BOOTTIME doesn't).
+  - Also ARMED ("untouched") when it is awake but nobody has used it for 10 min: no press, no touch,
+    no clear stick or trigger push (so a racing game played on the triggers isn't "untouched").
   - DISARMED by deliberate use: one touch on the touchscreen, or two button presses within 10 s.
     One stray press (a button squashed in the bag, a key the firmware sends at resume) doesn't
     count. The power button and volume keys never count: they are the likeliest to be pressed by
-    a bag, and pressing power is how you wake it, not proof someone is using it.
-    Input is read straight from /dev/input/event* (needs root): every device that has a
-    touchscreen touch, a gamepad A button, a mouse button or a space key. On the Go S the real
+    a bag, and pressing power is how you wake it, not proof someone is using it. Stick movement
+    never disarms (a bag can push a stick); it only keeps the untouched timer from running out.
+    Input is read straight from /dev/input/event* (needs root), all the time: every device that has
+    a touchscreen touch, a gamepad A button, a mouse button or a space key. On the Go S the real
     controller is hidden and grabbed by InputPlumber, so its presses arrive through InputPlumber's
     virtual pad ("Microsoft X-Box 360 pad 0"); the touchscreen (NVTK0603) is read directly.
     Devices InputPlumber hides (mode 000) are skipped, and a press within 0.25 s of the previous
     one is ignored, so one physical press seen on two devices can't count as two.
-    Devices are rescanned every 10 s while armed, so a Bluetooth controller is picked up too.
-  - While armed, the CPU temperature (k10temp Tctl) is checked every 5 s. Above the limit
-    (65 °C, fixed; an idle awake Go S sits near 40 °C, a game 70–90 °C) for 60 s in a row, it warns (toast with a
-    30 s countdown) and then runs `systemctl poweroff`. Deliberate use during the countdown cancels
-    it, and so does cooling 3 °C below the limit or going back to sleep.
+    Devices are rescanned every 10 s, so a Bluetooth controller is picked up too.
+  - While armed, the CPU temperature (k10temp Tctl) is checked every 5 s (and logged every 10 min).
+    The limit is 65 °C, fixed; an idle awake Go S sits near 40 °C, a game 70–90 °C.
+    Asleep: above the limit for 60 s in a row → warning (toast counting down 30 s) → `systemctl
+    poweroff`.
+    Untouched: above the limit for 60 s → first, quietly, the power profile goes to low-power
+    (/sys/firmware/acpi/platform_profile; on battery it usually already is), so remote work keeps
+    running; still above it 2 min later → the same warning and shutdown. Use puts the profile back.
+    Deliberate use during the countdown cancels it, and so does cooling 3 °C below the limit or
+    going back to sleep.
   - The firmware's own last resort is a forced shutdown at 110 °C (acpitz "critical" trip).
-  - Known gap: wake it with the power button and leave it untouched doing heavy work (e.g. a build
-    over Remote Control), and it still counts as "should be asleep". Touch the screen once.
+  - In low-power mode (~10–15 W) the Go S stayed near 45–62 °C under full load in open air
+    (measured 2026-12-06); performance mode (~40 W) reached 83 °C within 20 s.
   - The last protective shutdown is saved and shown in the panel, so a dead-looking device can be
     explained afterwards.
 
@@ -64,6 +74,7 @@ Callable from the frontend:
   set_limited(on)          -> same as get_state(), read back after writing
   set_hot_bag(enabled) -> same as get_state()
 Events to the frontend:
+  "hot_bag_throttled" {"temp_c": int, "was": str}   (untouched + hot: switched to low-power)
   "hot_bag_warning"   {"seconds": int, "temp_c": float, "threshold_c": int}
   "hot_bag_cancelled" {"reason": "used" | "cooled" | "slept"}
   "state"             same as get_state()
@@ -98,13 +109,23 @@ HYSTERESIS_C = 3     # once hot, it counts as cooled only this far below the lim
 COUNTDOWN_S = 30     # warning → poweroff
 SLEEP_GAP_S = 3      # BOOTTIME − MONOTONIC growing by more than this = we were suspended
 PRESS_WINDOW_S = 10  # two button presses within this = deliberate use
+UNATTENDED_AFTER_S = 600  # awake but no local use for this long = unattended (e.g. Remote Control in a case)
+THROTTLED_HOT_FOR_S = 120  # unattended: still hot this long after switching to low-power → warn
+TEMP_LOG_S = 600     # while armed, log the CPU temperature this often (real numbers for later)
 SAME_PRESS_S = 0.25  # a second press sooner than this is the same press seen on two devices
-RESCAN_S = 10        # input device rescan while armed
+RESCAN_S = 10        # input device rescan
 
 # struct input_event on 64-bit: timeval (2 × long), type u16, code u16, value s32
 EVENT = struct.Struct("llHHi")
 EV_KEY = 1
+EV_ABS = 3
 BTN_TOUCH = 0x14A
+# Stick/trigger movement doesn't disarm (a bag can push a stick), but it does count as someone playing
+# for the unattended timer: sticks (X, Y, RX, RY) past half way, triggers (Z, RZ) past ~40 % of 0..255.
+STICK_CODES, STICK_ACTIVE = {0, 1, 3, 4}, 16000
+TRIGGER_CODES, TRIGGER_ACTIVE = {2, 5}, 100
+PLATFORM_PROFILE = "/sys/firmware/acpi/platform_profile"
+LOW_POWER = "low-power"
 # Capabilities that make a device "something a person uses": touch, gamepad A, mouse left, space.
 USER_KEYS = (BTN_TOUCH, 0x130, 0x110, 57)
 # Never count as use: mute, volume down/up, power, sleep, wakeup.
@@ -193,11 +214,13 @@ def parse_prepare_for_sleep(line: str) -> bool | None:
 
 
 class InputWatcher:
-    """While running, reads key presses from the user's input devices on a thread and reports
-    deliberate use (a touch, or 2 presses within PRESS_WINDOW_S) through on_use, on the loop."""
+    """While running, reads the user's input devices on a thread: reports deliberate use (a touch, or
+    2 presses within PRESS_WINDOW_S) through on_use, on the loop, and keeps last_activity (monotonic
+    time of the last press, touch or clear stick/trigger push) for the unattended timer."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop, on_use):
         self._loop, self._on_use = loop, on_use
+        self.last_activity = time.monotonic()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -238,9 +261,13 @@ class InputWatcher:
                         continue
                     for offset in range(0, len(data) - EVENT.size + 1, EVENT.size):
                         _, _, kind, code, value = EVENT.unpack_from(data, offset)
+                        if kind == EV_ABS and ((code in STICK_CODES and abs(value) >= STICK_ACTIVE)
+                                               or (code in TRIGGER_CODES and value >= TRIGGER_ACTIVE)):
+                            self.last_activity = time.monotonic()
                         if kind != EV_KEY or value != 1 or code in IGNORED_KEYS:
                             continue
                         now = time.monotonic()
+                        self.last_activity = now
                         if code != BTN_TOUCH and presses and now - presses[-1] < SAME_PRESS_S:
                             continue
                         presses.append(now)
@@ -287,6 +314,8 @@ class Plugin:
                 "enabled": self.settings["hot_bag"],
                 "threshold_c": LIMIT_C,
                 "armed_since": self.armed_since,
+                "armed_how": self.armed_how,  # "asleep" | "untouched" | None
+                "throttled": self.throttled_from is not None,
                 "countdown_left": None if self.countdown_end is None
                 else max(0, round(self.countdown_end - time.monotonic())),
                 "last_shutdown": self.settings["last_shutdown"],
@@ -317,9 +346,13 @@ class Plugin:
         self.loop = asyncio.get_running_loop()
         self.settings = self._load()
         self.armed_since: str | None = None  # "21:10" when armed, for the panel
+        self.armed_how: str | None = None    # "asleep" or "untouched"
+        self.throttled_from: str | None = None  # platform profile before we switched to low-power
         self.hot_since: float | None = None
         self.countdown_end: float | None = None
+        self.last_temp_log = 0.0
         self.inputs = InputWatcher(self.loop, self._on_use)
+        self.inputs.start()  # always: the unattended timer needs to know when it was last used
         self.tasks = [self.loop.create_task(self._poll()), self.loop.create_task(self._watch_logind())]
         decky.logger.info(f"Battery Care loaded, charge mode: {_active_mode()}, settings: {self.settings}")
         _set_pm_debug(True)
@@ -329,6 +362,8 @@ class Plugin:
             task.cancel()
         if hasattr(self, "inputs"):
             self.inputs.stop()
+        if getattr(self, "throttled_from", None):
+            self._restore_profile()
         _set_pm_debug(False)
 
     # ---- settings
@@ -356,10 +391,20 @@ class Plugin:
         self.hot_since = None
         if self.countdown_end is not None:
             await self._cancel_countdown("slept")
+        self.armed_how = "asleep"  # a real sleep takes the stricter path, even if it was armed untouched
         if self.armed_since is None:
             self.armed_since = datetime.now().strftime("%H:%M")
             decky.logger.info(f"Hot-bag: armed ({how})")
-            self.inputs.start()
+            await self._emit_state()
+
+    async def _check_unattended(self):
+        """Awake but nobody has used it for UNATTENDED_AFTER_S (e.g. Remote Control while it's in a case)."""
+        if self.armed_since is None and self.settings["hot_bag"] \
+                and time.monotonic() - self.inputs.last_activity >= UNATTENDED_AFTER_S:
+            self.armed_since = datetime.now().strftime("%H:%M")
+            self.armed_how = "untouched"
+            self.hot_since = None
+            decky.logger.info(f"Hot-bag: armed (untouched for {UNATTENDED_AFTER_S // 60} min)")
             await self._emit_state()
 
     def _on_use(self, what: str):
@@ -368,8 +413,10 @@ class Plugin:
             return
         decky.logger.info(f"Hot-bag: disarmed, device in use ({what})")
         self.armed_since = None
+        self.armed_how = None
         self.hot_since = None
-        self.inputs.stop()
+        if self.throttled_from is not None:
+            self._restore_profile()
         self.loop.create_task(self._cancel_countdown("used"))
         self.loop.create_task(self._emit_state())
 
@@ -414,12 +461,16 @@ class Plugin:
                 decky.logger.error(f"Hot-bag: check failed: {error}")
 
     async def _check_heat(self):
+        await self._check_unattended()
         if self.armed_since is None or not self.settings["hot_bag"]:
             self.hot_since = None
             return
         temp = cpu_temp_c()
         limit = LIMIT_C
         now = time.monotonic()
+        if temp is not None and now - self.last_temp_log >= TEMP_LOG_S:
+            self.last_temp_log = now
+            decky.logger.info(f"Hot-bag: watching ({self.armed_how}), CPU {temp:.0f} °C")
         cool_below = limit - HYSTERESIS_C if self.hot_since is not None else limit
         if temp is None or temp < cool_below:
             self.hot_since = None
@@ -428,14 +479,47 @@ class Plugin:
             return
         if self.hot_since is None:
             self.hot_since = now
-            decky.logger.info(f"Hot-bag: {temp:.0f} °C ≥ {limit} °C while armed")
-        if self.countdown_end is None and now - self.hot_since >= HOT_FOR_S:
-            self.countdown_end = now + COUNTDOWN_S
-            decky.logger.warning(f"Hot-bag: {temp:.0f} °C for {HOT_FOR_S} s — shutting down in {COUNTDOWN_S} s")
-            await decky.emit("hot_bag_warning", {"seconds": COUNTDOWN_S, "temp_c": round(temp), "threshold_c": limit})
-            await self._emit_state()
-        elif self.countdown_end is not None and now >= self.countdown_end:
+            decky.logger.info(f"Hot-bag: {temp:.0f} °C ≥ {limit} °C while armed ({self.armed_how})")
+        hot_for = now - self.hot_since
+        if self.countdown_end is None:
+            if self.armed_how == "untouched" and self.throttled_from is None:
+                if hot_for >= HOT_FOR_S:  # step 1: quietly cut the power, keep it running
+                    await self._throttle(temp)
+                    self.hot_since = now
+                return
+            if hot_for >= (THROTTLED_HOT_FOR_S if self.armed_how == "untouched" else HOT_FOR_S):
+                self.countdown_end = now + COUNTDOWN_S
+                decky.logger.warning(f"Hot-bag: {temp:.0f} °C for {hot_for:.0f} s — shutting down in {COUNTDOWN_S} s")
+                await decky.emit("hot_bag_warning", {"seconds": COUNTDOWN_S, "temp_c": round(temp), "threshold_c": limit})
+                await self._emit_state()
+        elif now >= self.countdown_end:
             await self._shut_down(temp)
+
+    async def _throttle(self, temp: float):
+        """Unattended and hot: switch the power profile to low-power (it may already be)."""
+        before = _read(PLATFORM_PROFILE) or LOW_POWER
+        if before != LOW_POWER:
+            try:
+                with open(PLATFORM_PROFILE, "w") as f:
+                    f.write(LOW_POWER)
+            except OSError as error:
+                decky.logger.error(f"Hot-bag: can't switch to {LOW_POWER}: {error}")
+        self.throttled_from = before
+        decky.logger.warning(f"Hot-bag: {temp:.0f} °C for {HOT_FOR_S} s while untouched — power profile "
+                             f"{before} → {LOW_POWER}; shutdown if still hot {THROTTLED_HOT_FOR_S} s from now")
+        await decky.emit("hot_bag_throttled", {"temp_c": round(temp), "was": before})
+        await self._emit_state()
+
+    def _restore_profile(self):
+        """Back to the profile from before _throttle, if nothing else changed it meanwhile."""
+        before, self.throttled_from = self.throttled_from, None
+        if before and before != LOW_POWER and _read(PLATFORM_PROFILE) == LOW_POWER:
+            try:
+                with open(PLATFORM_PROFILE, "w") as f:
+                    f.write(before)
+                decky.logger.info(f"Hot-bag: power profile back to {before}")
+            except OSError as error:
+                decky.logger.error(f"Hot-bag: can't restore power profile {before}: {error}")
 
     async def _cancel_countdown(self, reason: str | None):
         if self.countdown_end is None:

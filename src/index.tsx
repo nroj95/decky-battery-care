@@ -28,6 +28,8 @@ type HotBag = {
   enabled: boolean;
   threshold_c: number;
   armed_since: string | null;
+  armed_how: "asleep" | "untouched" | null;
+  throttled: boolean;
   countdown_left: number | null;
   last_shutdown: { at: string; temp_c: number } | null;
 };
@@ -57,9 +59,11 @@ function hotBagLine(state: State): string {
     ? "Off"
     : hb.countdown_left !== null
       ? `Too hot: shutting down in ${hb.countdown_left} s`
-      : hb.armed_since
-        ? `Watching since it slept at ${hb.armed_since}`
-        : "Off while you're using it — watches when it sleeps";
+      : hb.armed_since && hb.armed_how === "untouched"
+        ? `Watching: untouched since ${hb.armed_since}${hb.throttled ? " · switched to low-power mode" : ""}`
+        : hb.armed_since
+          ? `Watching since it slept at ${hb.armed_since}`
+          : "Off while you're using it — watches when it sleeps or nobody touches it for 10 min";
   const last = hb.last_shutdown ? `\nLast hot shutdown: ${hb.last_shutdown.at}, ${hb.last_shutdown.temp_c} °C` : "";
   return `${temp} · ${watching}${last}`;
 }
@@ -108,7 +112,7 @@ function Content() {
       <PanelSection title="Hot-bag protection">
         <PanelSectionRow>
           <ToggleField
-            label="Shut down if hot while asleep"
+            label="Shut down if hot and unattended"
             description={<span style={{ whiteSpace: "pre-line" }}>{hotBagLine(state)}</span>}
             checked={hb.enabled}
             onChange={(on) => setHotBag(on).then(setState)}
@@ -133,7 +137,7 @@ function ShutdownCountdown({ end }: { end: number }) {
     return () => clearInterval(timer);
   }, []);
   const left = Math.max(0, Math.ceil((end - now) / 1000));
-  return <>Too hot while asleep: shutting down in {left} s</>;
+  return <>Too hot: shutting down in {left} s</>;
 }
 
 export default definePlugin(() => {
@@ -150,6 +154,12 @@ export default definePlugin(() => {
       });
     },
   );
+  const onThrottled = addEventListener<[{ temp_c: number; was: string }]>("hot_bag_throttled", ({ temp_c }) =>
+    toaster.toast({
+      title: "Getting hot while untouched",
+      body: `CPU ${temp_c} °C: switched to low-power mode. Touch the screen to switch back.`,
+    }),
+  );
   const onCancelled = addEventListener<[{ reason: string }]>("hot_bag_cancelled", ({ reason }) => {
     warning?.dismiss(); // the countdown is over: don't leave it counting on screen
     warning = null;
@@ -164,6 +174,7 @@ export default definePlugin(() => {
     onDismount() {
       removeEventListener("hot_bag_warning", onWarning);
       removeEventListener("hot_bag_cancelled", onCancelled);
+      removeEventListener("hot_bag_throttled", onThrottled);
     },
   };
 });

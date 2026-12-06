@@ -3,7 +3,8 @@
 A Decky Loader plugin for the **Lenovo Legion Go S** on SteamOS. In the "…" menu it offers:
 
 - **Limit charge to 80%**: stop charging at 80%, or charge to 100%.
-- **Hot-bag protection**: shut the device down if it gets hot while it should be asleep.
+- **Hot-bag protection**: shut the device down if it gets hot while it should be asleep, or while it's
+  awake but nobody is using it (switching to low-power mode first).
 
 It was called **Charge Limit** up to 0.1.1.
 
@@ -16,14 +17,16 @@ The Go S battery has one charge-limit control, `/sys/class/power_supply/BAT0/cha
 
 ## Hot-bag protection
 
-While the Go S is really asleep it draws about 1 W and can't get hot. The risk is a device that *looks* asleep but woke up: a button pressed inside a bag, or a sleep that bounces straight back. If a game was open, it keeps running at full power in a closed bag, which wears the battery and drains it.
+While the Go S is really asleep it draws about 1 W and can't get hot. The risks are a device that *looks* asleep but woke up (a button pressed inside a bag, or a sleep that bounces straight back) with a game still running, and a device that's awake on purpose but unattended, such as one used over Remote Control while it sits in its case.
 
-- **Watching starts** when the device goes to sleep.
-- **Watching stops** when someone uses it: one touch on the screen, or two button presses within 10 seconds. The power button, the volume keys and a single stray press don't count.
-- **While watching**, if the CPU stays above the limit (**65 °C**, fixed) for a minute, a toast warns "shutting down in 30 s". Touching the screen cancels it. So do cooling down or going back to sleep. Otherwise the device powers off.
-- The panel shows the CPU temperature, whether it's watching, and the last protective shutdown.
+- **Watching starts** when the device goes to sleep, or when it's awake but nobody has used it for 10 minutes (no button press, no touch, no clear stick or trigger push).
+- **Watching stops** when someone uses it: one touch on the screen, or two button presses within 10 seconds. The power button, the volume keys, stick movement and a single stray press don't count.
+- **Asleep and hot:** if the CPU stays above the limit (**65 °C**, fixed) for a minute, a toast counts down "shutting down in 30 s". Touching the screen cancels it. So do cooling down or going back to sleep. Otherwise the device powers off.
+- **Untouched and hot:** after a minute above the limit it first switches to low-power mode, quietly, so remote work keeps running. If it's still above the limit two minutes later, the same countdown and shutdown follow. Using it switches the power mode back.
+- While watching, the CPU temperature is written to the plugin's log every 10 minutes.
+- The panel shows the CPU temperature, whether it's watching (and why), and the last protective shutdown.
 
-One gap: if you wake it with the power button and leave it untouched doing heavy work (a build over Remote Control, for example), it still counts as "should be asleep". Touch the screen once after waking it.
+Measured on the Go S: in low-power mode (about 10–15 W) the CPU stayed between 45 and 62 °C under full load in open air; in performance mode (about 40 W) it reached 83 °C within 20 seconds.
 
 The firmware has its own last-resort shutdown at 110 °C. This protection acts far earlier.
 

@@ -78,7 +78,31 @@ async def input_tests():
     await input_case("power + volume presses", [ev(116, 1), ev(116, 1), ev(115, 1), ev(114, 1)], False)
     await input_case("held button autorepeat", [ev(0x130, 1), ev(0x130, 2), ev(0x130, 2), ev(0x130, 2)], False)
     await input_case("stick movement only", [ev(0, 5000, kind=3), ev(1, -300, kind=3), ev(0, 0, kind=3)], False)
+
+async def activity_case(name, chunks, expect_activity):
+    """Untouched timer: does this input count as someone playing (last_activity moves)?"""
+    fifo = f"{TMP}/act-{abs(hash(name))}"
+    os.mkfifo(fifo, 0o600)
+    main.user_input_devices = lambda text: [("fake pad", fifo)]
+    w = main.InputWatcher(asyncio.get_running_loop(), lambda what: None)
+    w.start()
+    await asyncio.sleep(0.3)
+    before = w.last_activity
+    wfd = os.open(fifo, os.O_WRONLY)
+    for chunk in chunks:
+        os.write(wfd, chunk)
+    await asyncio.sleep(0.4)
+    w.stop(); os.close(wfd)
+    check(f"activity: {name} → {'counts' if expect_activity else 'ignored'}", (w.last_activity > before) == expect_activity)
+
+async def activity_tests():
+    await activity_case("small stick drift", [ev(0, 3000, kind=3), ev(1, -2000, kind=3)], False)
+    await activity_case("stick pushed most of the way", [ev(0, 30000, kind=3)], True)
+    await activity_case("trigger pulled", [ev(5, 200, kind=3)], True)
+    await activity_case("one button press", [ev(0x130, 1)], True)
+    await activity_case("volume key", [ev(115, 1)], False)
 asyncio.run(input_tests())
+asyncio.run(activity_tests())
 main.user_input_devices = real_devices
 
 # ---- watchdog flow with fake clock/temperature
@@ -94,8 +118,16 @@ main.subprocess = types.SimpleNamespace(Popen=lambda args, env=None: poweroffs.a
 main._set_pm_debug = lambda on: None
 main._active_mode = lambda: "Long_Life"
 
+PROFILE = f"{TMP}/platform_profile"
+main.PLATFORM_PROFILE = PROFILE
+def profile(value=None):
+    if value is not None:
+        open(PROFILE, "w").write(value)
+    return open(PROFILE).read().strip()
+profile("low-power")
+
 class FakeInputs:
-    def __init__(self, loop, on_use): self.running = False
+    def __init__(self, loop, on_use): self.running = False; self.last_activity = clock.now
     def start(self): self.running = True
     def stop(self): self.running = False
 main.InputWatcher = FakeInputs
@@ -122,7 +154,8 @@ async def flow():
     check("awake and in use: hot for 5 min, no warning, no poweroff", not events("hot_bag_warning") and not poweroffs)
 
     # 2. armed + hot → warning after 60 s, poweroff 30 s later
-    await p._on_sleep("test"); check("sleep arms it and starts the input reader", p.armed_since is not None and p.inputs.running)
+    check("input reader runs all the time", p.inputs.running)
+    await p._on_sleep("test"); check("sleep arms it (asleep)", p.armed_since is not None and p.armed_how == "asleep")
     await run_for(p, 55)
     check("hot for 55 s: no warning yet", not events("hot_bag_warning"))
     await run_for(p, 10)
@@ -139,7 +172,7 @@ async def flow():
     p._on_use("touch"); await asyncio.sleep(0)
     await run_for(p, 120)
     check("touch during countdown: cancelled (used), disarmed, no poweroff",
-          events("hot_bag_cancelled") == [("hot_bag_cancelled", {"reason": "used"})] and p.armed_since is None and not poweroffs and not p.inputs.running)
+          events("hot_bag_cancelled") == [("hot_bag_cancelled", {"reason": "used"})] and p.armed_since is None and not poweroffs)
 
     # 4. cooling cancels (with hysteresis)
     p = await new_plugin(); emits = []; poweroffs.clear()
@@ -182,6 +215,63 @@ async def flow():
     await asyncio.sleep(1.0)
     task.cancel()
     check("gdbus PrepareForSleep(true) arms it", p.armed_since is not None)
+
+    # 9. awake but untouched (Remote Control in a case)
+    p = await new_plugin(); emits = []; poweroffs.clear(); temp["c"] = 40
+    await run_for(p, 595)
+    check("untouched 9:55: not armed", p.armed_since is None)
+    p.inputs.last_activity = clock.now  # a stick push / press
+    await run_for(p, 300)
+    check("activity resets the untouched timer", p.armed_since is None)
+    await run_for(p, 305)
+    check("untouched 10 min: armed (untouched)", p.armed_since is not None and p.armed_how == "untouched")
+    s = await p.get_state()
+    check("get_state shows how it's armed", s["hot_bag"]["armed_how"] == "untouched" and s["hot_bag"]["throttled"] is False)
+
+    profile("performance"); temp["c"] = 80
+    await run_for(p, 55)
+    check("untouched + hot 55 s: nothing yet", not events("hot_bag_throttled") and profile() == "performance")
+    await run_for(p, 10)
+    check("untouched + hot 65 s: switched to low-power, no warning",
+          profile() == "low-power" and events("hot_bag_throttled")[-1][1] == {"temp_c": 80, "was": "performance"}
+          and not events("hot_bag_warning"))
+    await run_for(p, 115)
+    check("throttled, still hot 115 s: no warning yet", not events("hot_bag_warning"))
+    await run_for(p, 10)
+    check("throttled, still hot 2 min: warning", len(events("hot_bag_warning")) == 1)
+    p._on_use("touch"); await asyncio.sleep(0)
+    check("touch: cancelled, disarmed, power profile back to performance",
+          events("hot_bag_cancelled")[-1][1]["reason"] == "used" and p.armed_since is None and profile() == "performance")
+    await run_for(p, 120)
+    check("after the touch: no poweroff", not poweroffs)
+
+    # 10. untouched, already in low-power (on battery): straight to the 2-min wait, then shutdown
+    p = await new_plugin(); emits = []; poweroffs.clear(); profile("low-power"); temp["c"] = 40
+    await run_for(p, 605); temp["c"] = 75
+    await run_for(p, 65)
+    check("already low-power: throttle step is a no-op", profile() == "low-power" and events("hot_bag_throttled")[-1][1]["was"] == "low-power")
+    await run_for(p, 125)
+    check("still hot: warning", len(events("hot_bag_warning")) == 1)
+    await run_for(p, 35)
+    check("countdown over: poweroff", poweroffs == [["systemctl", "poweroff"]])
+
+    # 11. cooling while throttled keeps low-power until someone uses it; a profile changed by someone else is kept
+    p = await new_plugin(); emits = []; poweroffs.clear(); profile("balanced"); temp["c"] = 40
+    await run_for(p, 605); temp["c"] = 80
+    await run_for(p, 65)
+    temp["c"] = 55; await run_for(p, 30)
+    check("cooled while throttled: stays low-power, still armed", profile() == "low-power" and p.armed_since)
+    profile("performance")  # e.g. Steam changed it meanwhile
+    p._on_use("buttons"); await asyncio.sleep(0)
+    check("use: a profile someone else set is left alone", profile() == "performance" and p.throttled_from is None)
+
+    # 12. a real sleep while armed untouched takes the asleep path (60 s → warning, no throttle)
+    p = await new_plugin(); emits = []; poweroffs.clear(); profile("performance"); temp["c"] = 40
+    await run_for(p, 605)
+    await p._on_sleep("going to sleep"); temp["c"] = 80
+    await run_for(p, 65)
+    check("slept after arming untouched: asleep path (warning at 60 s, no throttle)",
+          p.armed_how == "asleep" and len(events("hot_bag_warning")) == 1 and not events("hot_bag_throttled"))
 
 asyncio.run(flow())
 print(f"\n{'ALL PASSED' if not failures else f'{failures} FAILED'}")
